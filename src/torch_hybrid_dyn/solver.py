@@ -133,6 +133,7 @@ class NNDynamicsObject(nn.Module):
     def simulate(
         self,
         times: torch.Tensor,
+        series_aux_state_fn=None,
         return_accel=False,
         initial_state=None,
         local_state=False,
@@ -147,6 +148,8 @@ class NNDynamicsObject(nn.Module):
             event_fval = self.event_module(t, state)
             return event_fval
 
+        if (series_aux_state_fn is not None):
+            self.force_module.set_aux_fn(series_aux_state_fn)
         if local_state:
             local_state_object = HybridStateObject(self.n_hybrid_states)
             self.force_module.set_hybrid_state_fn(local_state_object.get_hybrid_state)

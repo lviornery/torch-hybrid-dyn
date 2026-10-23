@@ -40,19 +40,25 @@ class HybridDynamicsModule(nn.Module):
 class AnalyticalForceModule(HybridDynamicsModule):
     def __init__(
         self,
-        force_fn: Callable[[torch.Tensor],torch.Tensor],
         n_state_variables: int,
+        aux_state_fn: (Callable[[torch.Tensor],torch.Tensor] | None) = None,
         hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None,
     ):
         super().__init__(n_state_variables, hybrid_state_fn)
 
-        self.force_fn = force_fn
+        self.aux_state_fn = aux_state_fn
+        self.forcing_timeseries_fn = None
 
     def forward(self, t: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
         dyn_state = self.get_dyn_state(state)
-        force = self.force_fn(torch.cat((torch.unsqueeze(t, -1),dyn_state)))
+        if self.aux_state_fn is None:
+            force = torch.zeros(self.n_state_variables,device=t.device)
+        else:
+            force = self.aux_state_fn(torch.cat((torch.unsqueeze(t, -1),dyn_state)))
         return force
 
+    def set_aux_fn(self,aux_state_fn: Callable[[torch.Tensor],torch.Tensor]):
+        self.aux_state_fn = aux_state_fn
 
 class NeuralForceModule(HybridDynamicsModule):
     def __init__(
@@ -63,6 +69,8 @@ class NeuralForceModule(HybridDynamicsModule):
         use_position=True,
         use_velocity=True,
         use_hybrid_state=True,
+        aux_state_fn=None,
+        aux_state_fn_dim=0,
         net_hidden_size=12,
         net_hidden_depth=2,
     ):
@@ -72,6 +80,8 @@ class NeuralForceModule(HybridDynamicsModule):
         self.use_position = use_position
         self.use_velocity = use_velocity
         self.use_hybrid_state = use_hybrid_state
+        self.aux_state_fn = aux_state_fn
+        self.aux_state_fn_dim = aux_state_fn_dim
 
         in_dim = sum(
             self.n_state_variables
@@ -81,6 +91,7 @@ class NeuralForceModule(HybridDynamicsModule):
         in_dim += sum(
             1 for use_option in [self.use_time, self.use_hybrid_state] if use_option
         )
+        in_dim += aux_state_fn_dim
 
         self.force_net = MLP(
             in_dim, n_state_variables, net_hidden_size, net_hidden_depth
@@ -98,6 +109,8 @@ class NeuralForceModule(HybridDynamicsModule):
             )
         if self.use_hybrid_state:
             net_state.append(dyn_state[-1:])
+        if self.aux_state_fn is not None:
+            net_state.append(self.aux_state_fn(torch.cat((torch.unsqueeze(t, -1),dyn_state))))
         if len(net_state) == 0:
             return torch.empty(0, device=t.device)
         else:
@@ -111,6 +124,8 @@ class NeuralForceModule(HybridDynamicsModule):
         force = self.force_net(net_state)
         return force
 
+    def set_aux_fn(self,aux_state_fn: Callable[[torch.Tensor],torch.Tensor]):
+        self.aux_state_fn = aux_state_fn
 
 class AnalyticalEventModule(HybridDynamicsModule):
     def __init__(
