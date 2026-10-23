@@ -41,21 +41,34 @@ class AnalyticalForceModule(HybridDynamicsModule):
     def __init__(
         self,
         n_state_variables: int,
+        force_fn: Callable[[torch.Tensor],torch.Tensor],
         aux_state_fn: (Callable[[torch.Tensor],torch.Tensor] | None) = None,
         hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None,
     ):
         super().__init__(n_state_variables, hybrid_state_fn)
 
+        self.force_fn = force_fn
         self.aux_state_fn = aux_state_fn
-        self.forcing_timeseries_fn = None
 
     def forward(self, t: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
-        dyn_state = self.get_dyn_state(state)
+        dyn_state = self.get_dyn_state(t, state)
+        return self.force_fn(dyn_state)
+
+    def get_dyn_state(self, t, state) -> torch.Tensor:
         if self.aux_state_fn is None:
-            force = torch.zeros(self.n_state_variables,device=t.device)
+            return torch.cat((
+                t,
+                state[0 : self.n_state_variables * 2],
+                self.hybrid_state_fn()
+            ))
         else:
-            force = self.aux_state_fn(torch.cat((torch.unsqueeze(t, -1),dyn_state)))
-        return force
+            hybrid_state = self.hybrid_state_fn()
+            return torch.cat((
+                t,
+                state[0 : self.n_state_variables * 2],
+                hybrid_state,
+                self.aux_state_fn(t,state,hybrid_state)
+            ))
 
     def set_aux_fn(self,aux_state_fn: Callable[[torch.Tensor],torch.Tensor]):
         self.aux_state_fn = aux_state_fn
@@ -97,29 +110,29 @@ class NeuralForceModule(HybridDynamicsModule):
             in_dim, n_state_variables, net_hidden_size, net_hidden_depth
         )
 
-    def getNetState(self, t: torch.Tensor, dyn_state: torch.Tensor) -> torch.Tensor:
+    def getNetState(self, t: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
         net_state = []
+        if self.use_hybrid_state or self.aux_state_fn is not None:
+            hybrid_state = self.hybrid_state_fn()
         if self.use_time:
             net_state.append(torch.unsqueeze(t, -1))
         if self.use_position:
-            net_state.append(dyn_state[: self.n_state_variables])
+            net_state.append(state[: self.n_state_variables])
         if self.use_velocity:
             net_state.append(
-                dyn_state[self.n_state_variables : self.n_state_variables * 2]
+                state[self.n_state_variables : self.n_state_variables * 2]
             )
         if self.use_hybrid_state:
-            net_state.append(dyn_state[-1:])
+            net_state.append(hybrid_state)
         if self.aux_state_fn is not None:
-            net_state.append(self.aux_state_fn(torch.cat((torch.unsqueeze(t, -1),dyn_state))))
+            net_state.append(self.aux_state_fn(t,state,hybrid_state))
         if len(net_state) == 0:
             return torch.empty(0, device=t.device)
         else:
             return torch.cat(net_state)
 
     def forward(self, t: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
-        dyn_state = self.get_dyn_state(state)
-
-        net_state = self.getNetState(t, dyn_state)
+        net_state = self.getNetState(t, state)
 
         force = self.force_net(net_state)
         return force
@@ -236,35 +249,33 @@ class NeuralEventModule(HybridDynamicsModule):
                 cons_masks.append(combined_mask)
             self.register_buffer("cons_masks", torch.detach(torch.stack(cons_masks)))
 
-    def getNetState(self, dyn_state: torch.Tensor, force: torch.Tensor) -> torch.Tensor:
+    def getNetState(self, state: torch.Tensor, force: torch.Tensor) -> torch.Tensor:
         net_state = []
         if self.use_position:
-            net_state.append(dyn_state[: self.n_state_variables])
+            net_state.append(state[: self.n_state_variables])
         if self.use_velocity:
             net_state.append(
-                dyn_state[self.n_state_variables : self.n_state_variables * 2]
+                state[self.n_state_variables : self.n_state_variables * 2]
             )
         if self.use_force:
             net_state.append(force)
         if self.use_hybrid_state:
-            net_state.append(dyn_state[-1:])
+            net_state.append(self.hybrid_state_fn())
         if len(net_state) == 0:
-            return torch.empty(0, device=dyn_state.device)
+            return torch.empty(0, device=state.device)
         else:
             return torch.cat(net_state)
 
     def forward(self, t: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
         # IMPORTANT: event computation must use variables from the state.
-        dyn_state = self.get_dyn_state(state)
-
         force = self.force_module(t, state)
-        net_state = self.getNetState(dyn_state, force)
+        net_state = self.getNetState(state, force)
 
         event = self.event_net(net_state, state[self.n_state_variables * 2 :])
 
         if self.cons_masks:
             # non-gradient-based masking for faster backprop
-            hybrid_state = dyn_state[-1].int().item()
+            hybrid_state = self.hybrid_state_fn().squeeze().int().item()
             cons_mask = self.cons_masks[hybrid_state]
             event.masked_fill_(cons_mask, 1.0)
 
@@ -339,31 +350,29 @@ class NeuralResetModule(HybridDynamicsModule):
             in_dim, n_state_variables + 1, net_hidden_size, net_hidden_depth
         )
 
-    def getNetState(self, dyn_state: torch.Tensor, force: torch.Tensor) -> torch.Tensor:
+    def getNetState(self, state: torch.Tensor, force: torch.Tensor) -> torch.Tensor:
         net_state = []
         if self.use_position:
-            net_state.append(dyn_state[: self.n_state_variables])
+            net_state.append(state[: self.n_state_variables])
         if self.use_velocity:
             net_state.append(
-                dyn_state[self.n_state_variables : self.n_state_variables * 2]
+                state[self.n_state_variables : self.n_state_variables * 2]
             )
         if self.use_force:
             net_state.append(force)
         if self.use_hybrid_state:
-            net_state.append(dyn_state[-1:])
+            net_state.append(self.hybrid_state_fn())
         if len(net_state) == 0:
-            return torch.empty(0, device=dyn_state.device)
+            return torch.empty(0, device=state.device)
         else:
             return torch.cat(net_state)
 
     def forward(self, t: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
-        dyn_state = self.get_dyn_state(state)
-
         force = self.force_module(t, state)
-        net_state = self.getNetState(dyn_state, force)
+        net_state = self.getNetState(state, force)
 
         if self.use_event:
-            event_net_state = self.event_module.getNetState(dyn_state, force)
+            event_net_state = self.event_module.getNetState(state, force)
             event = self.event_module.event_net(event_net_state)
             net_state = torch.cat((net_state, event))
 
@@ -498,49 +507,48 @@ class NeuralDynamicsModule(HybridDynamicsModule):
 
     def getNetState(
         self,
-        dyn_state: torch.Tensor,
+        state: torch.Tensor,
         force: torch.Tensor,
         H_matrix: (None | torch.Tensor) = None,
     ) -> torch.Tensor:
         net_state = []
         if self.use_position:
-            net_state.append(dyn_state[: self.n_state_variables])
+            net_state.append(state[: self.n_state_variables])
         if self.use_velocity:
             net_state.append(
-                dyn_state[self.n_state_variables : self.n_state_variables * 2]
+                state[self.n_state_variables : self.n_state_variables * 2]
             )
         if self.use_force:
             if H_matrix is not None:
                 y_force = torch.matmul(torch.transpose(H_matrix, 0, 1), force)
             net_state.append(y_force)
         if self.use_hybrid_state and not self.use_reductions:
-            net_state.append(dyn_state[-1:])
+            net_state.append(self.hybrid_state_fn())
         if len(net_state) == 0:
-            return torch.empty(0, device=dyn_state.device)
+            return torch.empty(0, device=state.device)
         else:
             return torch.cat(net_state)
 
     def forward(self, t:torch.Tensor, state:torch.Tensor) -> torch.Tensor:
-        dyn_state = self.get_dyn_state(state)
         force = self.force_module(t, state)
 
-        state_index = dyn_state[-1].int().item()
+        state_index = self.hybrid_state_fn().squeeze().int().item()
         if self.use_reductions:
             reduced_dim = self.reduced_dims[state_index]
             if reduced_dim == 0:
                 accel = torch.zeros(self.n_state_variables, device=t.device)
             elif self.reduction_modules[state_index] is None:
-                net_state = self.getNetState(dyn_state, force)
+                net_state = self.getNetState(state, force)
                 if self.use_sll:
                     accel = self.dynamics_net(net_state, state_index)
                 else:
                     accel = self.dynamics_net[state_index](net_state)
             else:
                 (y_state, H_matrix, H_dot_matrix) = self.reduction_modules[state_index](
-                    dyn_state[:-1]
+                    state[:self.n_state_variables*2]
                 )
                 if self.use_sll:
-                    net_state = self.getNetState(dyn_state, force)
+                    net_state = self.getNetState(state, force)
                     y_accel = self.dynamics_net(net_state, state_index)
                 else:
                     y_net_state = self.getNetState(y_state, force, H_matrix=H_matrix)
@@ -550,11 +558,11 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                     H_dot_matrix, y_state[reduced_dim:]
                 )
         else:
-            net_state = self.getNetState(dyn_state, force)
+            net_state = self.getNetState(state, force)
             accel = self.dynamics_net(net_state)
 
         if torch.any(torch.isnan(accel)):
-            print("nan encountered with dyn_state:" + str(dyn_state))
+            print("nan encountered with state:" + str(state[:self.n_state_variables*2]))
             print("net params:")
             if self.use_reductions and not self.use_sll:
                 print([p for p in self.dynamics_net[state_index].parameters()])
