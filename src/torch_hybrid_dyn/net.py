@@ -1,11 +1,16 @@
 import math
-from typing import Literal
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as TF
 from torch import nn
 
-from .sindy_library import SINDYFunctionDict
+if TYPE_CHECKING:
+    from typing import Literal
+
+    from .sindy_library import SINDYFunctionDict
+
+
 
 
 class MLP(nn.Module):
