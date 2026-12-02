@@ -1,8 +1,11 @@
 import math
+from typing import Literal
 
 import torch
 import torch.nn.functional as TF
 from torch import nn
+
+from .sindy_library import SINDYFunctionDict
 
 
 class MLP(nn.Module):
@@ -30,6 +33,9 @@ class MLP(nn.Module):
                         mods.append(act())
                 mods.append(nn.Linear(hidden_dim, output_dim))
             self.net = nn.Sequential(*mods)
+        self.weightVecList = [
+            l.weight.view(-1) for l in self.net if isinstance(l, nn.Linear)
+        ]
 
     def zero_last_layer(self):
         if not self.constant:
@@ -42,6 +48,9 @@ class MLP(nn.Module):
             return self.param
         else:
             return self.net(tensor_input)
+
+    def evaluate_complexity(self) -> torch.Tensor:
+        return torch.sum(torch.abs(torch.cat(self.weightVecList)))
 
 
 class SLLMLP(nn.Module):
@@ -130,6 +139,10 @@ class SLLMLP(nn.Module):
                         for i_ext in extensions
                     ]
                 )
+        self.netWeightVecList = [
+            [l.weight.view(-1) for l in net if isinstance(l, nn.Linear)]
+            for net in self.nets
+        ]
 
     def zero_last_layer(self):
         if not self.constant:
@@ -150,6 +163,102 @@ class SLLMLP(nn.Module):
             else:
                 return self.nets[index](tensor_input)
 
+    def evaluate_complexity(self) -> torch.Tensor:
+        return [
+            torch.sum(torch.abs(torch.cat(netWeightVec)))
+            for netWeightVec in self.netWeightVecList
+        ]
+
+
+class SINDyFunctionEvaluator(nn.Module):
+    def __init__(
+        self,
+        dict,
+        complexity_parameter_type: Literal["overall", "functional"]
+        | None = "functional",
+        cull_thresh=0.01,
+    ):
+        super().__init__()
+        self.output_dim = dict.out_dim
+        self.dict_fn = dict.dictionary_function
+        # function eval scheme is each output, then each function
+        self.param = nn.Parameter(torch.rand(dict.param_size) - 0.5)
+
+        self.weights = nn.Parameter(torch.rand(self.output_dim, dict.output_size) - 0.5)
+        self.overallComplexityWeight = (
+            nn.Parameter(torch.ones(1))
+            if complexity_parameter_type == "overall"
+            else None
+        )
+        self.functionComplexityWeights = (
+            nn.Parameter(torch.ones_like(self.weights))
+            if complexity_parameter_type == "functional"
+            else None
+        )
+        self.cull_thresh = cull_thresh
+
+    def forward(self, tensor_input: torch.Tensor):
+        return torch.sum(
+            torch.mul(self.dict_fn(tensor_input, self.param), self.weights), -1
+        )
+
+    def cull_weights(self, cull_thresh=None):
+        if cull_thresh is None:
+            if self.cull_thresh is None:
+                return
+            cull_thresh = self.cull_thresh
+        self.weights[torch.abs(self.weights) < cull_thresh] = 0.0
+
+    def evaluate_complexity(self) -> torch.Tensor:
+        if self.overallComplexityWeight is not None:
+            return torch.clamp(self.overallComplexityWeight, 0) * torch.sum(
+                torch.abs(self.weights)
+            )
+        elif self.functionComplexityWeights is not None:
+            return torch.sum(
+                torch.clamp(self.functionComplexityWeights, 0) * torch.abs(self.weights)
+            )
+        else:
+            return torch.sum(torch.abs(self.weights))
+
+
+class SINDyWithResidualEstimator(nn.Module):
+    def __init__(
+        self,
+        input_dim: int,
+        output_dim: int,
+        sindy_dict: SINDYFunctionDict,
+        sindy_complexity_parameter_type: Literal["overall", "functional"]
+        | None = "functional",
+        sindy_cull_thresh=0.01,
+        residual_hidden_dim=0,
+        residual_hidden_depth=0,
+        residual_act=nn.LeakyReLU,
+    ):
+        super().__init__()
+
+        self.sindy_net = SINDyFunctionEvaluator(
+            sindy_dict,
+            complexity_parameter_type=sindy_complexity_parameter_type,
+            cull_thresh=sindy_cull_thresh,
+        )
+        self.res_net = MLP(
+            input_dim,
+            output_dim,
+            residual_hidden_dim,
+            residual_hidden_depth,
+            residual_act,
+        )
+
+    def forward(self, tensor_input: torch.Tensor):
+        return self.sindy_net(tensor_input) + self.res_net(tensor_input)
+
+    def evaluate_complexity(self) -> torch.Tensor:
+        return self.sindy_net.evaluate_complexity() + self.res_net.evaluate_complexity()
+
+    def cull_weights(self):
+        self.sindy_net.cull_weights()
+
 
 class FunctionalMLP(nn.Module):
     def __init__(
@@ -164,84 +273,235 @@ class FunctionalMLP(nn.Module):
             self.act = act()
         else:
             self.act = None
+        # layer_tuples consists of a list whose entries are 3-tuples (a,b,c)
+        # a is a 2-tuple whose entries are the start and end indices of the layer's weights
+        # b is a 2-tuple whose entries are the start and end indices of the layer's biases
+        # c is a 2-tuple holding the shape of the weight tensor
+        if self.hidden_depth == 0:
+            self.layer_tuples = [
+                (
+                    (0, self.output_dim * self.input_dim),
+                    (self.output_dim * self.input_dim, -1),
+                    (self.output_dim, self.input_dim),
+                )
+            ]
+        else:
+            self.layer_tuples = (
+                [
+                    (
+                        (0, self.hidden_dim * self.input_dim),
+                        (
+                            self.hidden_dim * self.input_dim,
+                            self.hidden_dim * (self.input_dim + 1),
+                        ),
+                        (self.hidden_dim, self.input_dim),
+                    )
+                ]
+                + [
+                    (
+                        (
+                            self.hidden_dim * (self.input_dim + 1)
+                            + (self.hidden_dim * (self.hidden_dim + 1)) * (i - 1),
+                            self.hidden_dim * (self.input_dim + 1)
+                            + (self.hidden_dim * self.hidden_dim) * i
+                            + self.hidden_dim * (i - 1),
+                        ),
+                        (
+                            self.hidden_dim * (self.input_dim + 1)
+                            + (self.hidden_dim * self.hidden_dim) * i
+                            + self.hidden_dim * (i - 1),
+                            self.hidden_dim * (self.input_dim + 1)
+                            + (self.hidden_dim * (self.hidden_dim + 1)) * i,
+                        ),
+                        (self.hidden_dim, self.hidden_dim),
+                    )
+                    for i in range(1, self.hidden_depth)
+                ]
+                + [
+                    (
+                        (
+                            self.hidden_dim * (self.input_dim + 1)
+                            + (self.hidden_dim * (self.hidden_dim + 1))
+                            * (self.hidden_depth - 1),
+                            self.hidden_dim * (self.input_dim + 1)
+                            + (self.hidden_dim * (self.hidden_dim + 1))
+                            * (self.hidden_depth - 1)
+                            + self.output_dim * self.hidden_dim,
+                        ),
+                        (
+                            self.hidden_dim * (self.input_dim + 1)
+                            + (self.hidden_dim * (self.hidden_dim + 1))
+                            * (self.hidden_depth - 1)
+                            + self.output_dim * self.hidden_dim,
+                            -1,
+                        ),
+                        (self.output_dim, self.hidden_dim),
+                    )
+                ]
+            )
+        self.weight_indices = [t[0] for t in self.layer_tuples]
 
     def forward(
         self, tensor_input: torch.Tensor, model_params: torch.Tensor
     ) -> torch.Tensor:
-        if self.hidden_depth == 0:
-            net_result = TF.linear(
-                tensor_input,
-                torch.reshape(
-                    model_params[: self.output_dim * self.input_dim],
-                    (self.output_dim, self.input_dim),
-                ),
-                model_params[self.output_dim * self.input_dim :],
-            )
-        else:
-            net_result = TF.linear(
-                tensor_input,
-                torch.reshape(
-                    model_params[: self.hidden_dim * self.input_dim],
-                    (self.hidden_dim, self.input_dim),
-                ),
-                model_params[
-                    self.hidden_dim * self.input_dim : self.hidden_dim
-                    * (self.input_dim + 1)
-                ],
-            )
-            offset = self.hidden_dim * (self.input_dim + 1)
-            for layer_idx in range(self.hidden_depth - 1):
-                net_result = TF.linear(
-                    net_result,
-                    torch.reshape(
-                        model_params[
-                            offset : offset + self.hidden_dim * self.hidden_dim
-                        ],
-                        (self.hidden_dim, self.hidden_dim),
-                    ),
-                    model_params[
-                        offset + self.hidden_dim * self.hidden_dim : offset
-                        + self.hidden_dim * (self.hidden_dim + 1)
-                    ],
-                )
-                net_result = self.act.forward(net_result)
-                offset = offset + self.hidden_dim * (self.hidden_dim + 1)
+        net_result = tensor_input
+        for layer_tuple in self.layer_tuples:
             net_result = TF.linear(
                 net_result,
                 torch.reshape(
-                    model_params[offset : offset + self.output_dim * self.hidden_dim],
-                    (self.output_dim, self.hidden_dim),
+                    model_params[layer_tuple[0][0] : layer_tuple[0][1]], layer_tuple[2]
                 ),
-                model_params[offset + self.output_dim * self.hidden_dim :],
+                model_params[layer_tuple[1][0] : layer_tuple[1][1]],
             )
         return net_result
 
     def export_init_params(self) -> torch.Tensor:
-        param_list = []
-        input_size_sqrt = 2 * math.sqrt(self.input_dim)
-        hidden_size_sqrt = 2 * math.sqrt(self.hidden_dim)
-        if self.hidden_depth == 0:
-            weight = torch.rand(self.output_dim * self.input_dim)
-            bias = torch.rand(self.output_dim) * input_size_sqrt - input_size_sqrt / 2
-            param_list.extend([weight, bias])
-        else:
-            weight = (
-                torch.rand(self.hidden_dim * self.input_dim) * input_size_sqrt
-                - input_size_sqrt / 2
-            )
-            bias = torch.rand(self.hidden_dim) * input_size_sqrt - input_size_sqrt / 2
-            param_list.extend([weight, bias])
-            for layer_idx in range(self.hidden_depth - 1):
+        with torch.no_grad():
+            param_list = []
+            for layer_tuple in self.layer_tuples:
+                input_size_sqrt = 2 * math.sqrt(layer_tuple[2][1])
                 weight = (
-                    torch.rand(self.hidden_dim * self.hidden_dim) * hidden_size_sqrt
-                    - hidden_size_sqrt / 2
+                    torch.rand(layer_tuple[2][0] * layer_tuple[2][1])
+                    - 0.5
                 )
                 bias = (
-                    torch.rand(self.hidden_dim) * hidden_size_sqrt
-                    - hidden_size_sqrt / 2
+                    torch.rand(layer_tuple[2][0]) * input_size_sqrt
+                    - input_size_sqrt / 2
                 )
                 param_list.extend([weight, bias])
-            weight = torch.rand(self.output_dim * self.hidden_dim)
-            bias = torch.rand(self.output_dim) * hidden_size_sqrt - hidden_size_sqrt / 2
-            param_list.extend([weight, bias])
-        return torch.cat(param_list)
+            params = torch.cat(param_list)
+            self.n_params = params.size(dim=0)
+        params.requires_grad_()
+        return params
+
+    def evaluate_complexity(self, model_params: torch.Tensor) -> torch.Tensor:
+        return torch.sum(
+            torch.abs(
+                torch.cat([model_params[it[0] : it[1]] for it in self.weight_indices])
+            )
+        )
+
+
+class FunctionalSINDyFunctionEvaluator(nn.Module):
+    def __init__(
+        self,
+        dict,
+        complexity_parameter_type: Literal["overall", "functional"]
+        | None = "functional",
+        cull_thresh=0.01,
+    ):
+        super().__init__()
+        self.output_dim = dict.out_dim
+        self.dict_fn = dict.dictionary_function
+        # function eval scheme is each output, then each function
+        self.function_param_size = dict.param_size
+
+        self.weight_size = (self.output_dim, dict.output_size)
+        self.weight_reduced_size = self.weight_size[0] * self.weight_size[1]
+        self.overallComplexityWeight = (
+            nn.Parameter(torch.ones(1))
+            if complexity_parameter_type == "overall"
+            else None
+        )
+        self.functionComplexityWeights = (
+            nn.Parameter(torch.ones(self.weight_size))
+            if complexity_parameter_type == "functional"
+            else None
+        )
+        self.cull_thresh = cull_thresh
+
+    def forward(self, tensor_input: torch.Tensor, model_params: torch.Tensor):
+        weights = model_params[: self.weight_reduced_size].reshape(self.weight_size)
+        params = model_params[self.weight_reduced_size :]
+        return torch.sum(torch.mul(self.dict_fn(tensor_input, params), weights), -1)
+
+    def export_init_params(self) -> torch.Tensor:
+        with torch.no_grad():
+            params = (
+                torch.rand(
+                    self.weight_reduced_size + self.function_param_size, requires_grad=True
+                )
+                - 0.5
+            )
+            self.n_params = params.size(dim=0)
+        params.requires_grad_()
+        return params
+
+    def cull_weights(
+        self, model_params: torch.Tensor, cull_thresh=None
+    ) -> torch.Tensor:
+        weights = model_params[: self.weight_reduced_size].reshape(self.weight_size)
+        if cull_thresh is None:
+            if self.cull_thresh is None:
+                return
+            cull_thresh = self.cull_thresh
+        weights[torch.abs(weights) < cull_thresh] = 0.0
+        model_params[: self.weight_reduced_size] = weights.reshape(-1)
+        return model_params
+
+    def evaluate_complexity(self, model_params: torch.Tensor) -> torch.Tensor:
+        weights = model_params[: self.weight_reduced_size].reshape(self.weight_size)
+        if self.overallComplexityWeight is not None:
+            return torch.clamp(self.overallComplexityWeight, 0) * torch.sum(
+                torch.abs(weights)
+            )
+        elif self.functionComplexityWeights is not None:
+            return torch.sum(
+                torch.clamp(self.functionComplexityWeights, 0) * torch.abs(weights)
+            )
+        else:
+            return torch.sum(torch.abs(weights))
+
+
+class FunctionalSINDyWithResidualEstimator(nn.Module):
+    def __init__(
+        self,
+        input_dim: int,
+        output_dim: int,
+        sindy_dict: SINDYFunctionDict,
+        sindy_complexity_parameter_type: Literal["overall", "functional"]
+        | None = "functional",
+        sindy_cull_thresh=0.01,
+        residual_hidden_dim=0,
+        residual_hidden_depth=0,
+        residual_act=nn.LeakyReLU,
+    ):
+        super().__init__()
+
+        self.sindy_net = FunctionalSINDyFunctionEvaluator(
+            sindy_dict,
+            complexity_parameter_type=sindy_complexity_parameter_type,
+            cull_thresh=sindy_cull_thresh,
+        )
+        self.res_net = FunctionalMLP(
+            input_dim,
+            output_dim,
+            residual_hidden_dim,
+            residual_hidden_depth,
+            residual_act,
+        )
+
+    def forward(self, tensor_input: torch.Tensor, model_params: torch.Tensor):
+        sindy_params = model_params[: self.sindy_net.n_params]
+        res_net_params = model_params[self.sindy_net.n_params :]
+        return self.sindy_net(tensor_input, sindy_params) + self.res_net(
+            tensor_input, res_net_params
+        )
+
+    def export_init_params(self) -> torch.Tensor:
+        with torch.no_grad():
+            sindy_params = self.sindy_net.export_init_params()
+            res_net_params = self.res_net.export_init_params()
+            all_params = torch.cat((sindy_params, res_net_params))
+        all_params.requires_grad_()
+        return all_params
+
+    def evaluate_complexity(self, model_params: torch.Tensor) -> torch.Tensor:
+        sindy_params = model_params[: self.sindy_net.n_params]
+        res_net_params = model_params[self.sindy_net.n_params :]
+        return self.sindy_net.evaluate_complexity(
+            sindy_params
+        ) + self.res_net.evaluate_complexity(res_net_params)
+
+    def cull_weights(self, model_params):
+        return self.sindy_net.cull_weights(model_params)

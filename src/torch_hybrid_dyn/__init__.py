@@ -13,7 +13,16 @@ from .dyn_mods import (  # noqa: F401
     NeuralForceModule,
     NeuralResetModule,
 )
-from .net import MLP, SLLMLP, FunctionalMLP  # noqa: F401
+from .net import (  # noqa: F401
+    MLP,
+    SLLMLP,
+    FunctionalMLP,
+    FunctionalSINDyFunctionEvaluator,
+    FunctionalSINDyWithResidualEstimator,
+    SINDyFunctionEvaluator,
+    SINDyWithResidualEstimator,
+)
+from .sindy_library import SINDYFunctionDict  # noqa: F401
 from .solver import NNDynamicsObject  # noqa: F401
 from .training import (  # noqa: F401
     LearnRateObj,
