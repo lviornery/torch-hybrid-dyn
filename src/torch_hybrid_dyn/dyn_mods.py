@@ -3,7 +3,16 @@ from typing import TYPE_CHECKING
 import torch
 from torch import nn
 
-from .net import MLP, SLLMLP, FunctionalMLP
+from .net import (
+    MLP,
+    SLLMLP,
+    FunctionalMLP,
+    FunctionalSINDyFunctionEvaluator,
+    FunctionalSINDyWithResidualEstimator,
+    SINDyFunctionEvaluator,
+    SINDyWithResidualEstimator,
+)
+from .sindy_library import SINDYFunctionDict
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -22,7 +31,9 @@ if TYPE_CHECKING:
 
 class HybridDynamicsModule(nn.Module):
     def __init__(
-        self, n_state_variables: int, hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None
+        self,
+        n_state_variables: int,
+        hybrid_state_fn: (Callable[[], torch.Tensor] | None) = None,
     ):
         super().__init__()
         self.n_state_variables = n_state_variables
@@ -41,9 +52,9 @@ class AnalyticalForceModule(HybridDynamicsModule):
     def __init__(
         self,
         n_state_variables: int,
-        force_fn: Callable[[torch.Tensor],torch.Tensor],
-        aux_state_fn: (Callable[[torch.Tensor],torch.Tensor] | None) = None,
-        hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None,
+        force_fn: Callable[[torch.Tensor], torch.Tensor],
+        aux_state_fn: (Callable[[torch.Tensor], torch.Tensor] | None) = None,
+        hybrid_state_fn: (Callable[[], torch.Tensor] | None) = None,
     ):
         super().__init__(n_state_variables, hybrid_state_fn)
 
@@ -56,32 +67,34 @@ class AnalyticalForceModule(HybridDynamicsModule):
 
     def get_dyn_state(self, t, state) -> torch.Tensor:
         if self.aux_state_fn is None:
-            return torch.cat((
-                t,
-                state[0 : self.n_state_variables * 2],
-                self.hybrid_state_fn()
-            ))
+            return torch.cat(
+                (t, state[0 : self.n_state_variables * 2], self.hybrid_state_fn())
+            )
         else:
             hybrid_state = self.hybrid_state_fn()
-            return torch.cat((
-                t,
-                state[0 : self.n_state_variables * 2],
-                hybrid_state,
-                self.aux_state_fn(t,state,hybrid_state)
-            ))
+            return torch.cat(
+                (
+                    t,
+                    state[0 : self.n_state_variables * 2],
+                    hybrid_state,
+                    self.aux_state_fn(t, state, hybrid_state),
+                )
+            )
 
-    def set_aux_fn(self,aux_state_fn: Callable[[torch.Tensor],torch.Tensor]):
+    def set_aux_fn(self, aux_state_fn: Callable[[torch.Tensor], torch.Tensor]):
         self.aux_state_fn = aux_state_fn
+
 
 class NeuralForceModule(HybridDynamicsModule):
     def __init__(
         self,
         n_state_variables: int,
-        hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None,
+        hybrid_state_fn: (Callable[[], torch.Tensor] | None) = None,
         use_time=True,
         use_position=True,
         use_velocity=True,
         use_hybrid_state=True,
+        sindy_function_dict=None,
         aux_state_fn=None,
         aux_state_fn_dim=0,
         net_hidden_size=12,
@@ -106,9 +119,22 @@ class NeuralForceModule(HybridDynamicsModule):
         )
         in_dim += aux_state_fn_dim
 
-        self.force_net = MLP(
-            in_dim, n_state_variables, net_hidden_size, net_hidden_depth
-        )
+        if sindy_function_dict is not None:
+            function_dict_obj = SINDYFunctionDict(
+                sindy_function_dict, in_dim, n_state_variables
+            )
+            self.force_net = SINDyWithResidualEstimator(
+                in_dim,
+                n_state_variables,
+                function_dict_obj,
+                residual_hidden_dim=net_hidden_size,
+                residual_hidden_depth=net_hidden_depth,
+            )
+
+        else:
+            self.force_net = MLP(
+                in_dim, n_state_variables, net_hidden_size, net_hidden_depth
+            )
 
     def getNetState(self, t: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
         net_state = []
@@ -119,13 +145,11 @@ class NeuralForceModule(HybridDynamicsModule):
         if self.use_position:
             net_state.append(state[: self.n_state_variables])
         if self.use_velocity:
-            net_state.append(
-                state[self.n_state_variables : self.n_state_variables * 2]
-            )
+            net_state.append(state[self.n_state_variables : self.n_state_variables * 2])
         if self.use_hybrid_state:
             net_state.append(hybrid_state)
         if self.aux_state_fn is not None:
-            net_state.append(self.aux_state_fn(t,state,hybrid_state))
+            net_state.append(self.aux_state_fn(t, state, hybrid_state))
         if len(net_state) == 0:
             return torch.empty(0, device=t.device)
         else:
@@ -137,8 +161,9 @@ class NeuralForceModule(HybridDynamicsModule):
         force = self.force_net(net_state)
         return force
 
-    def set_aux_fn(self,aux_state_fn: Callable[[torch.Tensor],torch.Tensor]):
+    def set_aux_fn(self, aux_state_fn: Callable[[torch.Tensor], torch.Tensor]):
         self.aux_state_fn = aux_state_fn
+
 
 class AnalyticalEventModule(HybridDynamicsModule):
     def __init__(
@@ -147,7 +172,7 @@ class AnalyticalEventModule(HybridDynamicsModule):
         n_state_variables: int,
         cons_pos_module: ConsPos,
         cons_force_module: ConsForce,
-        hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None,
+        hybrid_state_fn: (Callable[[], torch.Tensor] | None) = None,
         n_constraints=1,
         hybrid_state_index_dict: (bidict | None) = None,
     ):
@@ -202,13 +227,14 @@ class NeuralEventModule(HybridDynamicsModule):
         self,
         force_module: AnalyticalForceModule | NeuralForceModule,
         n_state_variables: int,
-        hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None,
+        hybrid_state_fn: (Callable[[], torch.Tensor] | None) = None,
         n_constraints=0,
         hybrid_state_index_dict: (bidict | None) = None,
         use_position=True,
         use_velocity=True,
         use_force=True,
         use_hybrid_state=True,
+        sindy_function_dict=None,
         net_hidden_size=12,
         net_hidden_depth=2,
     ):
@@ -231,9 +257,25 @@ class NeuralEventModule(HybridDynamicsModule):
         if self.use_hybrid_state:
             in_dim += 1
 
-        self.event_net = FunctionalMLP(
-            in_dim, self.out_dim, net_hidden_size, net_hidden_depth
-        )
+        
+
+        if sindy_function_dict is not None:
+            function_dict_obj = SINDYFunctionDict(
+                sindy_function_dict, in_dim, n_state_variables
+            )
+            self.event_net = FunctionalSINDyWithResidualEstimator(
+                in_dim,
+                n_state_variables,
+                function_dict_obj,
+                residual_hidden_dim=net_hidden_size,
+                residual_hidden_depth=net_hidden_depth,
+            )
+
+        else:
+            self.event_net = FunctionalMLP(
+                in_dim, n_state_variables, net_hidden_size, net_hidden_depth
+            )
+
         self.event_params = nn.Parameter(self.event_net.export_init_params())
 
         cons_masks = []
@@ -254,9 +296,7 @@ class NeuralEventModule(HybridDynamicsModule):
         if self.use_position:
             net_state.append(state[: self.n_state_variables])
         if self.use_velocity:
-            net_state.append(
-                state[self.n_state_variables : self.n_state_variables * 2]
-            )
+            net_state.append(state[self.n_state_variables : self.n_state_variables * 2])
         if self.use_force:
             net_state.append(force)
         if self.use_hybrid_state:
@@ -289,7 +329,7 @@ class AnalyticalResetModule(HybridDynamicsModule):
         n_state_variables: int,
         impact_comp_fn: ImpactComp,
         liftoff_comp_fn: LiftoffComp,
-        hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None,
+        hybrid_state_fn: (Callable[[], torch.Tensor] | None) = None,
         event_module: None = None,
     ):
         super().__init__(n_state_variables, hybrid_state_fn)
@@ -315,7 +355,7 @@ class NeuralResetModule(HybridDynamicsModule):
         self,
         force_module: AnalyticalForceModule | NeuralForceModule,
         n_state_variables: int,
-        hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None,
+        hybrid_state_fn: (Callable[[], torch.Tensor] | None) = None,
         event_module: AnalyticalEventModule | NeuralEventModule | None = None,
         use_position=True,
         use_velocity=True,
@@ -355,9 +395,7 @@ class NeuralResetModule(HybridDynamicsModule):
         if self.use_position:
             net_state.append(state[: self.n_state_variables])
         if self.use_velocity:
-            net_state.append(
-                state[self.n_state_variables : self.n_state_variables * 2]
-            )
+            net_state.append(state[self.n_state_variables : self.n_state_variables * 2])
         if self.use_force:
             net_state.append(force)
         if self.use_hybrid_state:
@@ -388,7 +426,7 @@ class AnalyticalDynamicsModule(HybridDynamicsModule):
         event_module: AnalyticalEventModule | NeuralEventModule,
         n_state_variables: int,
         dynamics_fns: Dynamics,
-        hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None,
+        hybrid_state_fn: (Callable[[], torch.Tensor] | None) = None,
         reduction_modules: None = None,
     ):
         super().__init__(n_state_variables, hybrid_state_fn)
@@ -427,7 +465,7 @@ class NeuralDynamicsModule(HybridDynamicsModule):
         force_module: AnalyticalForceModule | NeuralForceModule,
         event_module: AnalyticalEventModule | NeuralEventModule,
         n_state_variables: int,
-        hybrid_state_fn: (Callable[[],torch.Tensor] | None) = None,
+        hybrid_state_fn: (Callable[[], torch.Tensor] | None) = None,
         use_sll=False,
         reduction_modules: (None | list[None | Reduction]) = None,
         use_position=True,
@@ -515,9 +553,7 @@ class NeuralDynamicsModule(HybridDynamicsModule):
         if self.use_position:
             net_state.append(state[: self.n_state_variables])
         if self.use_velocity:
-            net_state.append(
-                state[self.n_state_variables : self.n_state_variables * 2]
-            )
+            net_state.append(state[self.n_state_variables : self.n_state_variables * 2])
         if self.use_force:
             if H_matrix is not None:
                 y_force = torch.matmul(torch.transpose(H_matrix, 0, 1), force)
@@ -529,7 +565,7 @@ class NeuralDynamicsModule(HybridDynamicsModule):
         else:
             return torch.cat(net_state)
 
-    def forward(self, t:torch.Tensor, state:torch.Tensor) -> torch.Tensor:
+    def forward(self, t: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
         force = self.force_module(t, state)
 
         state_index = self.hybrid_state_fn().squeeze().int().item()
@@ -545,7 +581,7 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                     accel = self.dynamics_net[state_index](net_state)
             else:
                 (y_state, H_matrix, H_dot_matrix) = self.reduction_modules[state_index](
-                    state[:self.n_state_variables*2]
+                    state[: self.n_state_variables * 2]
                 )
                 if self.use_sll:
                     net_state = self.getNetState(state, force)
@@ -562,7 +598,9 @@ class NeuralDynamicsModule(HybridDynamicsModule):
             accel = self.dynamics_net(net_state)
 
         if torch.any(torch.isnan(accel)):
-            print("nan encountered with state:" + str(state[:self.n_state_variables*2]))
+            print(
+                "nan encountered with state:" + str(state[: self.n_state_variables * 2])
+            )
             print("net params:")
             if self.use_reductions and not self.use_sll:
                 print([p for p in self.dynamics_net[state_index].parameters()])
