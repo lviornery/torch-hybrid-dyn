@@ -133,6 +133,7 @@ class TrajLossObj:
         model: NNDynamicsObject,
         ic: torch.Tensor,
         data: torch.Tensor,
+        aux_fn: callable,
         local_state: bool,
     ):
         time = data[0]
@@ -142,12 +143,12 @@ class TrajLossObj:
         if coord_data.size(0) > self.n_state_variables * 2:
             gt_accel = coord_data[self.n_state_variables * 2 :]
             _, model_traj, calc_accel, _ = model.simulate(
-                time, return_accel=True, initial_state=ic, local_state=local_state
+                time, return_accel=True, initial_state=ic, series_aux_state_fn=aux_fn, local_state=local_state
             )
         else:
             gt_accel = None
             _, model_traj, _, _ = model.simulate(
-                time, initial_state=ic, local_state=local_state
+                time, initial_state=ic, series_aux_state_fn=aux_fn, local_state=local_state
             )
 
         calc_traj = model_traj[: self.n_state_variables]
@@ -254,7 +255,7 @@ def epoch_train(
     step_i: int,
     mp_lock: (Lock | None) = None,
 ):
-    for data, label, ic in data_loader:
+    for data, label, ic, aux_fn in data_loader:
         lr_dict = lr_obj.get_lr_dict(step_i, label)
         if data.device != device:
             data = data.to(device, non_blocking=True)
@@ -277,7 +278,7 @@ def epoch_train(
 
         optimizer.zero_grad()
 
-        loss = traj_loss_obj.calculate_loss(model, ic, data, (mp_lock is not None))
+        loss = traj_loss_obj.calculate_loss(model, ic, data, aux_fn, (mp_lock is not None))
 
         if loss.requires_grad:
             loss.backward()

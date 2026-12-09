@@ -17,6 +17,9 @@ class DiffEQDataset(Dataset):
         full_slice_ics: list[torch.Tensor],
         flow_slice_ics: list[torch.Tensor],
         reset_slice_ics: list[torch.Tensor],
+        full_slice_aux_fns: list[callable | None],
+        flow_slice_aux_fns: list[callable | None],
+        reset_slice_aux_fns: list[callable | None],
     ):
         self.slice_data = list(
             itertools.chain(full_slice_data, flow_slice_data, reset_slice_data)
@@ -31,6 +34,9 @@ class DiffEQDataset(Dataset):
         self.slice_ics = list(
             itertools.chain(full_slice_ics, flow_slice_ics, reset_slice_ics)
         )
+        self.slice_aux_fns = list(
+            itertools.chain(full_slice_aux_fns, flow_slice_aux_fns, reset_slice_aux_fns)
+        )
 
     def __len__(self):
         return len(self.slice_labels)
@@ -39,17 +45,19 @@ class DiffEQDataset(Dataset):
         data = self.slice_data[idx]
         label = self.slice_labels[idx]
         ic = self.slice_ics[idx]
-        return data, label, ic
+        aux_fn = self.slice_aux_fns[idx]
+        return data, label, ic, aux_fn
 
-    def add_item(self, new_data_list, new_label_list, new_ic_list):
+    def add_item(self, new_data_list, new_label_list, new_ic_list, new_aux_fn):
         self.slice_data.extend(new_data_list)
         self.slice_labels.extend(new_label_list)
         self.slice_ics.extend(new_ic_list)
+        self.slice_aux_fns.extend(new_aux_fn)
 
     def get_full_trajectories(self):
         return [
-            i_data
-            for i_data, i_label in zip(self.slice_data, self.slice_labels)
+            (i_data, i_aux_fn)
+            for i_data, i_label, i_aux_fn in zip(self.slice_data, self.slice_labels, self.slice_aux_fns)
             if i_label == SeriesType.FULL
         ]
 
@@ -84,7 +92,7 @@ class DiffeqDistributedSampler(torch.utils.data.distributed.DistributedSampler):
         )
 
 
-def generate_sliced_dataset(data: list[torch.Tensor], do_slice=False, slice_step=5):
+def generate_sliced_dataset(data: list[torch.Tensor | callable], do_slice=False, slice_step=5):
     """returns a DiffEQDataset holding all of the input data.
     The first list is purely dynamic, the second is purely near resets, and the third is full trajectories
     Inputs: data, a list formatted as:
@@ -101,18 +109,26 @@ def generate_sliced_dataset(data: list[torch.Tensor], do_slice=False, slice_step
     full_slice_ics: list[torch.Tensor] = []
     flow_slice_ics: list[torch.Tensor] = []
     reset_slice_ics: list[torch.Tensor] = []
+    full_aux_fns: list[callable | None] = []
+    flow_aux_fns: list[callable | None] = []
+    reset_aux_fns: list[callable | None] = []
 
     for i in range(len(data)):
         i_obs_times = data[i][0]
         i_gt_trajectory = data[i][1]
         i_hybrid_states = data[i][2]
         i_event_times = data[i][3]
+        if len(data[i] > 4):
+            i_aux_fn = data[i][4]
+        else:
+            i_aux_fn = None
 
         # full trajectory as a mixed trajectory no matter what
         full_slices.append(
             torch.cat((torch.unsqueeze(i_obs_times, 0), i_gt_trajectory))
         )
         full_slice_ics.append(torch.cat((i_gt_trajectory[:, 0], i_hybrid_states[0])))
+        full_aux_fns.append(i_aux_fn)
         if do_slice:
             start_index = 0
             event_indices = torch.cat(
@@ -173,6 +189,7 @@ def generate_sliced_dataset(data: list[torch.Tensor], do_slice=False, slice_step
                             (dyn_traj_slice[:, 0], hybrid_state_val)
                         )
                     )
+                    flow_aux_fns.append(i_aux_fn)
                 if (
                     torch.is_tensor(reset_time_slice)
                     and len(reset_time_slice) >= slice_step / 2
@@ -187,6 +204,7 @@ def generate_sliced_dataset(data: list[torch.Tensor], do_slice=False, slice_step
                             (reset_traj_slice[:, 0], hybrid_state_val)
                         )
                     )
+                    reset_aux_fns.append(i_aux_fn)
 
                 if event_index_post:
                     start_index = event_index_post
@@ -198,6 +216,9 @@ def generate_sliced_dataset(data: list[torch.Tensor], do_slice=False, slice_step
         full_slice_ics,
         flow_slice_ics,
         reset_slice_ics,
+        full_aux_fns,
+        flow_aux_fns,
+        reset_aux_fns,
     )
 
     return dataset

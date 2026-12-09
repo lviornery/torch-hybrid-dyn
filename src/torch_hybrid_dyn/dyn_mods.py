@@ -67,16 +67,16 @@ class AnalyticalForceModule(HybridDynamicsModule):
     def get_dyn_state(self, t, state) -> torch.Tensor:
         if self.aux_state_fn is None:
             return torch.cat(
-                (t, state[0 : self.n_state_variables * 2], self.hybrid_state_fn())
+                (torch.atleast_1d(t), state[0 : self.n_state_variables * 2], self.hybrid_state_fn())
             )
         else:
             hybrid_state = self.hybrid_state_fn()
             return torch.cat(
                 (
-                    t,
+                    torch.atleast_1d(t),
                     state[0 : self.n_state_variables * 2],
                     hybrid_state,
-                    self.aux_state_fn(t, state, hybrid_state),
+                    torch.atleast_1d(self.aux_state_fn(t, state, hybrid_state)),
                 )
             )
 
@@ -520,6 +520,8 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                 self.use_single_net = True
                 if isinstance(sindy_function_dict,SINDYFunctionDict):
                     sindy_function_dicts = [sindy_function_dict]*len(self.reduced_dims)
+                else:
+                    sindy_function_dicts = sindy_function_dict
                 self.dynamics_net = ParallelSINDyWithResidualEstimators(
                     in_dim,
                     self.reduced_dims,
@@ -596,6 +598,8 @@ class NeuralDynamicsModule(HybridDynamicsModule):
         if self.use_force:
             if H_matrix is not None:
                 y_force = torch.matmul(torch.transpose(H_matrix, 0, 1), force)
+            else:
+                y_force = force
             net_state.append(y_force)
         if self.use_hybrid_state and not self.use_reductions:
             net_state.append(self.hybrid_state_fn())

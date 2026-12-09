@@ -129,7 +129,7 @@ class PolyFunctionData:
     # vector length per output, not total
     def get_vector_length(self, in_dim):
         if self.inter:
-            return math.perm(in_dim + self.deg - 1, self.deg - 1)
+            return math.comb(in_dim + self.deg, self.deg)
         else:
             return in_dim * self.deg + 1
 
