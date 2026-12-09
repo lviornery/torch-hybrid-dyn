@@ -11,15 +11,13 @@ if TYPE_CHECKING:
     from .sindy_library import SINDYFunctionDict
 
 
-
-
 class MLP(nn.Module):
     def __init__(
         self,
         input_dim: int,
         output_dim: int,
-        hidden_dim=0,
-        hidden_depth=0,
+        hidden_dim: int = 0,
+        hidden_depth: int = 0,
         act=nn.LeakyReLU,
     ):
         super().__init__()
@@ -63,9 +61,9 @@ class SLLMLP(nn.Module):
         self,
         input_dim: int,
         output_dims: list[int],
-        hidden_dim=0,
-        hidden_depth=0,
-        divergence_depth=-1,
+        hidden_dim: int = 0,
+        hidden_depth: int = 0,
+        divergence_depth: int = -1,
         act=nn.LeakyReLU,
     ):
         super().__init__()
@@ -181,7 +179,7 @@ class SINDyFunctionEvaluator(nn.Module):
         dict,
         complexity_parameter_type: Literal["overall", "functional"]
         | None = "functional",
-        cull_thresh=0.01,
+        cull_thresh: float = 0.01,
     ):
         super().__init__()
         self.output_dim = dict.out_dim
@@ -235,9 +233,9 @@ class SINDyWithResidualEstimator(nn.Module):
         sindy_dict: SINDYFunctionDict,
         sindy_complexity_parameter_type: Literal["overall", "functional"]
         | None = "functional",
-        sindy_cull_thresh=0.01,
-        residual_hidden_dim=0,
-        residual_hidden_depth=0,
+        sindy_cull_thresh: float = 0.01,
+        residual_hidden_dim: int = 0,
+        residual_hidden_depth: int = 0,
         residual_act=nn.LeakyReLU,
     ):
         super().__init__()
@@ -263,6 +261,88 @@ class SINDyWithResidualEstimator(nn.Module):
 
     def cull_weights(self):
         self.sindy_net.cull_weights()
+
+    def zero_last_layer(self):
+        self.res_net.zero_last_layer()
+
+
+class ParallelSINDyWithResidualEstimators(nn.Module):
+    def __init__(
+        self,
+        input_dim: int,
+        output_dims: list[int],
+        sindy_dicts: list[SINDYFunctionDict],
+        use_sll: bool,
+        sindy_complexity_parameter_type: Literal["overall", "functional"]
+        | None = "functional",
+        sindy_cull_thresh: float = 0.01,
+        residual_hidden_dim: int = 0,
+        residual_hidden_depth: int = 0,
+        residual_divergence_depth: int = -1,
+        residual_act=nn.LeakyReLU,
+    ):
+        super().__init__()
+
+        self.sindy_nets = nn.ModuleList(
+            [
+                SINDyFunctionEvaluator(
+                    sindy_dict,
+                    complexity_parameter_type=sindy_complexity_parameter_type,
+                    cull_thresh=sindy_cull_thresh,
+                )
+                for sindy_dict in sindy_dicts
+            ]
+        )
+
+        self.sll = use_sll
+
+        if self.sll:
+            self.res_net = SLLMLP(
+                input_dim,
+                output_dims,
+                hidden_dim=residual_hidden_dim,
+                hidden_depth=residual_hidden_depth,
+                divergence_depth=residual_divergence_depth,
+                act=residual_act,
+            )
+        else:
+            self.res_nets = nn.ModuleList(
+                [
+                    MLP(
+                        input_dim,
+                        output_dim,
+                        hidden_dim=residual_hidden_dim,
+                        hidden_depth=residual_hidden_depth,
+                        act=residual_act,
+                    )
+                    for output_dim in output_dims
+                ]
+            )
+
+    def forward(self, tensor_input: torch.Tensor, index: int):
+        if self.sll:
+            return self.sindy_nets[index](tensor_input) + self.res_net(tensor_input, index)
+        else:
+            return self.sindy_nets[index](tensor_input) + self.res_nets[index](tensor_input)
+
+    def evaluate_complexity(self) -> torch.Tensor:
+        sindy_complexity = sum(sindy_net.evaluate_complexity() for sindy_net in self.sindy_nets)
+        if self.sll:
+            res_complexity = self.res_net.evaluate_complexity()
+        else:
+            res_complexity = sum(res_net.evaluate_complexity() for res_net in self.res_nets)
+        return sindy_complexity + res_complexity
+
+    def cull_weights(self):
+        for sindy_net in self.sindy_nets:
+            sindy_net.cull_weights() 
+
+    def zero_last_layer(self):
+        if self.sll:
+            self.res_net.zero_last_layer()
+        else:
+            for res_net in self.res_nets:
+                res_net.zero_last_layer()
 
 
 class FunctionalMLP(nn.Module):
@@ -365,10 +445,7 @@ class FunctionalMLP(nn.Module):
             param_list = []
             for layer_tuple in self.layer_tuples:
                 input_size_sqrt = 2 * math.sqrt(layer_tuple[2][1])
-                weight = (
-                    torch.rand(layer_tuple[2][0] * layer_tuple[2][1])
-                    - 0.5
-                )
+                weight = torch.rand(layer_tuple[2][0] * layer_tuple[2][1]) - 0.5
                 bias = (
                     torch.rand(layer_tuple[2][0]) * input_size_sqrt
                     - input_size_sqrt / 2
@@ -424,7 +501,8 @@ class FunctionalSINDyFunctionEvaluator(nn.Module):
         with torch.no_grad():
             params = (
                 torch.rand(
-                    self.weight_reduced_size + self.function_param_size, requires_grad=True
+                    self.weight_reduced_size + self.function_param_size,
+                    requires_grad=True,
                 )
                 - 0.5
             )

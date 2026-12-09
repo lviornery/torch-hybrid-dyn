@@ -7,9 +7,8 @@ from .net import (
     MLP,
     SLLMLP,
     FunctionalMLP,
-    FunctionalSINDyFunctionEvaluator,
     FunctionalSINDyWithResidualEstimator,
-    SINDyFunctionEvaluator,
+    ParallelSINDyWithResidualEstimators,
     SINDyWithResidualEstimator,
 )
 from .sindy_library import SINDYFunctionDict
@@ -257,8 +256,6 @@ class NeuralEventModule(HybridDynamicsModule):
         if self.use_hybrid_state:
             in_dim += 1
 
-        
-
         if sindy_function_dict is not None:
             function_dict_obj = SINDYFunctionDict(
                 sindy_function_dict, in_dim, n_state_variables
@@ -362,6 +359,7 @@ class NeuralResetModule(HybridDynamicsModule):
         use_force=True,
         use_hybrid_state=True,
         use_event=True,
+        sindy_function_dict=None,
         net_hidden_size=12,
         net_hidden_depth=2,
     ):
@@ -386,9 +384,22 @@ class NeuralResetModule(HybridDynamicsModule):
         if self.use_hybrid_state:
             in_dim += 1
 
-        self.reset_net = MLP(
-            in_dim, n_state_variables + 1, net_hidden_size, net_hidden_depth
-        )
+        if sindy_function_dict is not None:
+            function_dict_obj = SINDYFunctionDict(
+                sindy_function_dict, in_dim, n_state_variables
+            )
+            self.reset_net = FunctionalSINDyWithResidualEstimator(
+                in_dim,
+                n_state_variables + 1,
+                function_dict_obj,
+                residual_hidden_dim=net_hidden_size,
+                residual_hidden_depth=net_hidden_depth,
+            )
+
+        else:
+            self.reset_net = MLP(
+                in_dim, n_state_variables + 1, net_hidden_size, net_hidden_depth
+            )
 
     def getNetState(self, state: torch.Tensor, force: torch.Tensor) -> torch.Tensor:
         net_state = []
@@ -472,6 +483,7 @@ class NeuralDynamicsModule(HybridDynamicsModule):
         use_velocity=True,
         use_force=True,
         use_hybrid_state=True,
+        sindy_function_dict=None,
         net_hidden_size=12,
         net_hidden_depth=8,
         net_divergence_depth=-4,
@@ -493,7 +505,6 @@ class NeuralDynamicsModule(HybridDynamicsModule):
 
         if reduction_modules is not None:
             self.use_reductions = True
-            self.use_sll = use_sll
             self.reduction_modules = nn.ModuleList(reduction_modules)
             self.reduced_dims = []
             for reduction_module in reduction_modules:
@@ -505,7 +516,21 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                     self.reduced_dims.append(
                         n_state_variables - reduction_module.n_reductions
                     )
-            if self.use_sll:
+            if sindy_function_dict is not None:
+                self.use_single_net = True
+                if isinstance(sindy_function_dict,SINDYFunctionDict):
+                    sindy_function_dicts = [sindy_function_dict]*len(self.reduced_dims)
+                self.dynamics_net = ParallelSINDyWithResidualEstimators(
+                    in_dim,
+                    self.reduced_dims,
+                    sindy_function_dicts,
+                    use_sll,
+                    residual_hidden_dim=net_hidden_size,
+                    residual_hidden_depth=net_hidden_depth,
+                    residual_divergence_depth=net_divergence_depth,
+                )
+            elif use_sll:
+                self.use_single_net = True
                 self.dynamics_net = SLLMLP(
                     in_dim,
                     self.reduced_dims,
@@ -514,6 +539,7 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                     divergence_depth=net_divergence_depth,
                 )
             else:
+                self.use_single_net = False
                 dynamics_nets = []
                 for reduced_n_state_variables in self.reduced_dims:
                     if reduced_n_state_variables == 0:
@@ -527,14 +553,27 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                                 net_hidden_depth,
                             )
                         )
+
                 self.dynamics_net = nn.ModuleList(dynamics_nets)
         else:
             if self.use_hybrid_state:
                 in_dim += 1
             self.use_reductions = False
-            self.dynamics_net = MLP(
-                in_dim, n_state_variables, net_hidden_size, net_hidden_depth
-            )
+            if sindy_function_dict is not None:
+                function_dict_obj = SINDYFunctionDict(
+                    sindy_function_dict, in_dim, n_state_variables
+                )
+                self.dynamics_net = FunctionalSINDyWithResidualEstimator(
+                    in_dim,
+                    n_state_variables,
+                    function_dict_obj,
+                    residual_hidden_dim=net_hidden_size,
+                    residual_hidden_depth=net_hidden_depth,
+                )
+            else:
+                self.dynamics_net = MLP(
+                    in_dim, n_state_variables, net_hidden_size, net_hidden_depth
+                )
 
         if torch.is_tensor(event_module.event_params):
             self.register_buffer(
@@ -575,7 +614,7 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                 accel = torch.zeros(self.n_state_variables, device=t.device)
             elif self.reduction_modules[state_index] is None:
                 net_state = self.getNetState(state, force)
-                if self.use_sll:
+                if self.use_single_net:
                     accel = self.dynamics_net(net_state, state_index)
                 else:
                     accel = self.dynamics_net[state_index](net_state)
@@ -583,7 +622,7 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                 (y_state, H_matrix, H_dot_matrix) = self.reduction_modules[state_index](
                     state[: self.n_state_variables * 2]
                 )
-                if self.use_sll:
+                if self.use_single_net:
                     net_state = self.getNetState(state, force)
                     y_accel = self.dynamics_net(net_state, state_index)
                 else:
@@ -602,7 +641,7 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                 "nan encountered with state:" + str(state[: self.n_state_variables * 2])
             )
             print("net params:")
-            if self.use_reductions and not self.use_sll:
+            if self.use_reductions and not self.use_single_net:
                 print([p for p in self.dynamics_net[state_index].parameters()])
             else:
                 print([p for p in self.dynamics_net.parameters()])
