@@ -118,7 +118,7 @@ def generate_sliced_dataset(data: list[torch.Tensor | callable], do_slice=False,
         i_gt_trajectory = data[i][1]
         i_hybrid_states = data[i][2]
         i_event_times = data[i][3]
-        if len(data[i] > 4):
+        if len(data[i]) > 4:
             i_aux_fn = data[i][4]
         else:
             i_aux_fn = None
