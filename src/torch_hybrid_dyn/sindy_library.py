@@ -17,6 +17,18 @@ def get_function_data(function_id):
                 2,
                 ouputs_by_input_multiple=1,
             )
+        case "log":
+            return FunctionData(
+                lambda x, p: torch.log(torch.nn.functional.softmax(x + p[0])),
+                1,
+                ouputs_by_input_multiple=1,
+            )
+        case "exp":
+            return FunctionData(
+                lambda x, p: torch.exp(x * p[0]),
+                1,
+                ouputs_by_input_multiple=1,
+            )
 
 
 class SINDYFunctionDict:
@@ -138,9 +150,9 @@ class PolyFunctionData:
 
             def f(x, _):
                 if x.dim() > 1:
-                    return torch.ones(x.shape[0], 1,device=x.device)
+                    return torch.ones(x.shape[0], 1, device=x.device)
                 else:
-                    return torch.ones(1,device=x.device)
+                    return torch.ones(1, device=x.device)
         elif degree == 1:
 
             def f(x: torch.Tensor, _):

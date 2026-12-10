@@ -139,6 +139,7 @@ class TrajLossObj:
         data: torch.Tensor,
         aux_fn: callable,
         local_state: bool,
+        assess_complexity: bool = False,
     ):
         time = data[0]
         coord_data = data[1:]
@@ -182,7 +183,10 @@ class TrajLossObj:
             )
         else:
             accel_loss = torch.zeros_like(pos_loss)
-        complexity_loss = complexity * self.traj_complexity_weight
+        if assess_complexity:
+            complexity_loss = complexity * self.traj_complexity_weight
+        else:
+            complexity_loss = torch.zeros_like(pos_loss)
         loss = pos_loss + vel_loss + accel_loss + complexity_loss
         return loss
 
@@ -282,7 +286,7 @@ def epoch_train(
         optimizer.zero_grad()
 
         loss = traj_loss_obj.calculate_loss(
-            model, ic, data, aux_fn, (mp_lock is not None)
+            model, ic, data, aux_fn, (mp_lock is not None), assess_complexity=(label==SeriesType.FULL)
         )
 
         if loss.requires_grad:
