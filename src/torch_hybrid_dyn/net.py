@@ -221,12 +221,12 @@ class SINDyFunctionEvaluator(nn.Module):
 
     def evaluate_complexity(self) -> torch.Tensor:
         if self.overallComplexityWeight is not None:
-            return torch.clamp(self.overallComplexityWeight, 0) * torch.sum(
+            return torch.nn.functional.softplus(self.overallComplexityWeight) * torch.sum(
                 torch.abs(self.weights)
             )
         elif self.functionComplexityWeights is not None:
             return torch.sum(
-                torch.clamp(self.functionComplexityWeights, 0) * torch.abs(self.weights)
+                torch.nn.functional.softplus(self.functionComplexityWeights) * torch.abs(self.weights)
             )
         else:
             return torch.sum(torch.abs(self.weights))
@@ -551,12 +551,12 @@ class FunctionalSINDyFunctionEvaluator(nn.Module):
     def evaluate_complexity(self, model_params: torch.Tensor) -> torch.Tensor:
         weights = model_params[: self.weight_reduced_size].reshape(self.weight_size)
         if self.overallComplexityWeight is not None:
-            return torch.clamp(self.overallComplexityWeight, 0) * torch.sum(
+            return torch.nn.functional.softplus(self.overallComplexityWeight) * torch.sum(
                 torch.abs(weights)
             )
         elif self.functionComplexityWeights is not None:
             return torch.sum(
-                torch.clamp(self.functionComplexityWeights, 0) * torch.abs(weights)
+                torch.nn.functional.softplus(self.functionComplexityWeights) * torch.abs(weights)
             )
         else:
             return torch.sum(torch.abs(weights))
