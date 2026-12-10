@@ -274,21 +274,10 @@ def epoch_train(
         if data.device != device:
             data = data.to(device, non_blocking=True)
             ic = ic.to(device, non_blocking=True)
-        if label == SeriesType.FULL:
-            optimizer.param_groups[0]["lr"] = lr_dict[NetType.FORCE]
-            optimizer.param_groups[1]["lr"] = lr_dict[NetType.EVENT]
-            optimizer.param_groups[2]["lr"] = lr_dict[NetType.RESET]
-            optimizer.param_groups[3]["lr"] = lr_dict[NetType.DYNAMICS]
-        elif label == SeriesType.FLOW:
-            optimizer.param_groups[0]["lr"] = lr_dict[NetType.FORCE]
-            optimizer.param_groups[1]["lr"] = 0
-            optimizer.param_groups[2]["lr"] = 0
-            optimizer.param_groups[3]["lr"] = lr_dict[NetType.DYNAMICS]
-        elif label == SeriesType.RESET:
-            optimizer.param_groups[0]["lr"] = 0
-            optimizer.param_groups[1]["lr"] = lr_dict[NetType.EVENT]
-            optimizer.param_groups[2]["lr"] = lr_dict[NetType.RESET]
-            optimizer.param_groups[3]["lr"] = 0
+        optimizer.param_groups[0]["lr"] = lr_dict[NetType.FORCE]
+        optimizer.param_groups[1]["lr"] = lr_dict[NetType.EVENT]
+        optimizer.param_groups[2]["lr"] = lr_dict[NetType.RESET]
+        optimizer.param_groups[3]["lr"] = lr_dict[NetType.DYNAMICS]
 
         optimizer.zero_grad()
 
