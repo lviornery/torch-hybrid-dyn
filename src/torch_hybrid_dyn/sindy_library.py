@@ -19,7 +19,7 @@ def get_function_data(function_id):
             )
         case "log":
             return FunctionData(
-                lambda x, p: torch.log(torch.nn.functional.softmax(x + p[0])),
+                lambda x, p: torch.log(torch.nn.functional.softplus(x + p[0])),
                 1,
                 ouputs_by_input_multiple=1,
             )
