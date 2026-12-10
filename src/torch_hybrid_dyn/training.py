@@ -7,7 +7,6 @@ import torch
 from .util import NetType, SeriesType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from multiprocessing.synchronize import Lock
 
     from .data import MultiThreadDataloader, SingleThreadDataloader
