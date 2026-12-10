@@ -53,7 +53,7 @@ class MLP(nn.Module):
             return self.net(tensor_input)
 
     def evaluate_complexity(self) -> torch.Tensor:
-        return torch.sum(torch.abs(torch.cat(self.weightVecList)))
+        return torch.mean(torch.abs(torch.cat(self.weightVecList)))
 
 
 class SLLMLP(nn.Module):
@@ -168,16 +168,16 @@ class SLLMLP(nn.Module):
 
     def evaluate_complexity(self, index=None) -> torch.Tensor:
         if index is None:
-            return torch.sum(
+            return torch.mean(
                 torch.stack(
                     [
-                        torch.sum(torch.abs(torch.cat(netWeightVec)))
+                        torch.mean(torch.abs(torch.cat(netWeightVec)))
                         for netWeightVec in self.netWeightVecList
                     ]
                 )
             )
         else:
-            return torch.sum(torch.abs(torch.cat(self.netWeightVecList[index])))
+            return torch.mean(torch.abs(torch.cat(self.netWeightVecList[index])))
 
 
 class SINDyFunctionEvaluator(nn.Module):
@@ -221,15 +221,15 @@ class SINDyFunctionEvaluator(nn.Module):
 
     def evaluate_complexity(self) -> torch.Tensor:
         if self.overallComplexityWeight is not None:
-            return torch.nn.functional.softplus(self.overallComplexityWeight) * torch.sum(
+            return torch.nn.functional.softplus(self.overallComplexityWeight) * torch.mean(
                 torch.abs(self.weights)
             )
         elif self.functionComplexityWeights is not None:
-            return torch.sum(
+            return torch.mean(
                 torch.nn.functional.softplus(self.functionComplexityWeights) * torch.abs(self.weights)
             )
         else:
-            return torch.sum(torch.abs(self.weights))
+            return torch.mean(torch.abs(self.weights))
 
 
 class SINDyWithResidualEstimator(nn.Module):
@@ -338,7 +338,7 @@ class ParallelSINDyWithResidualEstimators(nn.Module):
 
     def evaluate_complexity(self, index=None) -> torch.Tensor:
         if index is None:
-            sindy_complexity = torch.sum(
+            sindy_complexity = torch.mean(
                 torch.stack(
                     [sindy_net.evaluate_complexity() for sindy_net in self.sindy_nets]
                 )
@@ -346,7 +346,7 @@ class ParallelSINDyWithResidualEstimators(nn.Module):
             if self.sll:
                 res_complexity = self.res_net.evaluate_complexity()
             else:
-                res_complexity = torch.sum(
+                res_complexity = torch.mean(
                     torch.stack(
                         [res_net.evaluate_complexity() for res_net in self.res_nets]
                     )
@@ -483,7 +483,7 @@ class FunctionalMLP(nn.Module):
         return params
 
     def evaluate_complexity(self, model_params: torch.Tensor) -> torch.Tensor:
-        return torch.sum(
+        return torch.mean(
             torch.abs(
                 torch.cat([model_params[it[0] : it[1]] for it in self.weight_indices])
             )
@@ -551,15 +551,15 @@ class FunctionalSINDyFunctionEvaluator(nn.Module):
     def evaluate_complexity(self, model_params: torch.Tensor) -> torch.Tensor:
         weights = model_params[: self.weight_reduced_size].reshape(self.weight_size)
         if self.overallComplexityWeight is not None:
-            return torch.nn.functional.softplus(self.overallComplexityWeight) * torch.sum(
+            return torch.nn.functional.softplus(self.overallComplexityWeight) * torch.mean(
                 torch.abs(weights)
             )
         elif self.functionComplexityWeights is not None:
-            return torch.sum(
+            return torch.mean(
                 torch.nn.functional.softplus(self.functionComplexityWeights) * torch.abs(weights)
             )
         else:
-            return torch.sum(torch.abs(weights))
+            return torch.mean(torch.abs(weights))
 
 
 class FunctionalSINDyWithResidualEstimator(nn.Module):
