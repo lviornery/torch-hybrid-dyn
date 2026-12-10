@@ -166,11 +166,18 @@ class SLLMLP(nn.Module):
             else:
                 return self.nets[index](tensor_input)
 
-    def evaluate_complexity(self) -> torch.Tensor:
-        return [
-            torch.sum(torch.abs(torch.cat(netWeightVec)))
-            for netWeightVec in self.netWeightVecList
-        ]
+    def evaluate_complexity(self, index=None) -> torch.Tensor:
+        if index is None:
+            return torch.sum(
+                torch.cat(
+                    [
+                        torch.sum(torch.abs(torch.cat(netWeightVec)))
+                        for netWeightVec in self.netWeightVecList
+                    ]
+                )
+            )
+        else:
+            return torch.sum(torch.abs(torch.cat(self.netWeightVecList[index])))
 
 
 class SINDyFunctionEvaluator(nn.Module):
@@ -321,21 +328,40 @@ class ParallelSINDyWithResidualEstimators(nn.Module):
 
     def forward(self, tensor_input: torch.Tensor, index: int):
         if self.sll:
-            return self.sindy_nets[index](tensor_input) + self.res_net(tensor_input, index)
+            return self.sindy_nets[index](tensor_input) + self.res_net(
+                tensor_input, index
+            )
         else:
-            return self.sindy_nets[index](tensor_input) + self.res_nets[index](tensor_input)
+            return self.sindy_nets[index](tensor_input) + self.res_nets[index](
+                tensor_input
+            )
 
-    def evaluate_complexity(self) -> torch.Tensor:
-        sindy_complexity = sum(sindy_net.evaluate_complexity() for sindy_net in self.sindy_nets)
-        if self.sll:
-            res_complexity = self.res_net.evaluate_complexity()
+    def evaluate_complexity(self, index=None) -> torch.Tensor:
+        if index is None:
+            sindy_complexity = torch.sum(
+                torch.cat(
+                    [sindy_net.evaluate_complexity() for sindy_net in self.sindy_nets]
+                )
+            )
+            if self.sll:
+                res_complexity = self.res_net.evaluate_complexity()
+            else:
+                res_complexity = torch.sum(
+                    torch.cat(
+                        [res_net.evaluate_complexity() for res_net in self.res_nets]
+                    )
+                )
         else:
-            res_complexity = sum(res_net.evaluate_complexity() for res_net in self.res_nets)
+            sindy_complexity = self.sindy_nets[index].evaluate_complexity()
+            if self.sll:
+                res_complexity = self.res_net.evaluate_complexity(index)
+            else:
+                res_complexity = self.res_nets[index].evaluate_complexity()
         return sindy_complexity + res_complexity
 
     def cull_weights(self):
         for sindy_net in self.sindy_nets:
-            sindy_net.cull_weights() 
+            sindy_net.cull_weights()
 
     def zero_last_layer(self):
         if self.sll:

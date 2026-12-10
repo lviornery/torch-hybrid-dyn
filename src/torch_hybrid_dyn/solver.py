@@ -130,11 +130,24 @@ class NNDynamicsObject(nn.Module):
 
         self.batched_accel_fn = torch.vmap(dynamics_module)
 
+    def get_complexity(self,state_indices=None):
+        module_complexities = []
+        if isinstance(self.force_module,NeuralForceModule):
+            module_complexities.append(self.force_module.complexity())
+        if isinstance(self.event_module,NeuralEventModule):
+            module_complexities.append(self.event_module.complexity())
+        if isinstance(self.reset_module,NeuralResetModule):
+            module_complexities.append(self.reset_module.complexity())
+        if isinstance(self.dynamics_module,NeuralDynamicsModule):
+            module_complexities.append(self.dynamics_module.complexity(state_indices))
+        return torch.sum(torch.cat(module_complexities))
+
     def simulate(
         self,
         times: torch.Tensor,
         series_aux_state_fn=None,
         return_accel=False,
+        return_complexity=False,
         initial_state=None,
         local_state=False,
     ):
@@ -148,7 +161,7 @@ class NNDynamicsObject(nn.Module):
             event_fval = self.event_module(t, state)
             return event_fval
 
-        if (series_aux_state_fn is not None):
+        if series_aux_state_fn is not None:
             self.force_module.set_aux_fn(series_aux_state_fn)
         if local_state:
             local_state_object = HybridStateObject(self.n_hybrid_states)
@@ -296,6 +309,11 @@ class NNDynamicsObject(nn.Module):
         trajectory = torch.transpose(torch.cat(trajectory), 0, 1)
         if return_accel:
             acceleration = torch.transpose(torch.cat(acceleration), 0, 1)
-            return all_times, trajectory, acceleration, hybrid_states, event_times
-        else:
-            return all_times, trajectory, hybrid_states, event_times
+        if return_complexity:
+            complexity = self.get_complexity(hybrid_states)
+        return (
+            (all_times, trajectory)
+            + ((acceleration,) if return_accel else ())
+            + (hybrid_states, event_times)
+            + ((complexity,) if return_complexity else ())
+        )

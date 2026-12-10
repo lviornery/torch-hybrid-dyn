@@ -98,10 +98,13 @@ class TrajLossObj:
         self,
         n_state_variables: int,
         loss_power: float = 2,
-        normalized_time_scaling_fn: (Callable[[torch.Tensor],torch.Tensor] | None) = None,
+        normalized_time_scaling_fn: (
+            Callable[[torch.Tensor], torch.Tensor] | None
+        ) = None,
         traj_pos_weight=1.0,
         traj_vel_weight=1.0,
         traj_accel_weight=1.0,
+        traj_complexity_weight=0.0,
     ):
         self.n_state_variables = n_state_variables
         self.loss_power = loss_power
@@ -109,6 +112,7 @@ class TrajLossObj:
         self.traj_pos_weight = traj_pos_weight
         self.traj_vel_weight = traj_vel_weight
         self.traj_accel_weight = traj_accel_weight
+        self.traj_complexity_weight = traj_complexity_weight
 
     def scaled_loss(
         self,
@@ -142,13 +146,22 @@ class TrajLossObj:
         gt_vel = coord_data[self.n_state_variables : self.n_state_variables * 2]
         if coord_data.size(0) > self.n_state_variables * 2:
             gt_accel = coord_data[self.n_state_variables * 2 :]
-            _, model_traj, calc_accel, _ = model.simulate(
-                time, return_accel=True, initial_state=ic, series_aux_state_fn=aux_fn, local_state=local_state
+            _, model_traj, calc_accel, _, _, complexity = model.simulate(
+                time,
+                return_accel=True,
+                return_complexity=True,
+                initial_state=ic,
+                series_aux_state_fn=aux_fn,
+                local_state=local_state,
             )
         else:
             gt_accel = None
-            _, model_traj, _, _ = model.simulate(
-                time, initial_state=ic, series_aux_state_fn=aux_fn, local_state=local_state
+            _, model_traj, _, _, complexity = model.simulate(
+                time,
+                return_complexity=True,
+                initial_state=ic,
+                series_aux_state_fn=aux_fn,
+                local_state=local_state,
             )
 
         calc_traj = model_traj[: self.n_state_variables]
@@ -169,7 +182,8 @@ class TrajLossObj:
             )
         else:
             accel_loss = torch.zeros_like(pos_loss)
-        loss = pos_loss + vel_loss + accel_loss
+        complexity_loss = complexity * self.traj_complexity_weight
+        loss = pos_loss + vel_loss + accel_loss + complexity_loss
         return loss
 
 
@@ -278,7 +292,9 @@ def epoch_train(
 
         optimizer.zero_grad()
 
-        loss = traj_loss_obj.calculate_loss(model, ic, data, aux_fn, (mp_lock is not None))
+        loss = traj_loss_obj.calculate_loss(
+            model, ic, data, aux_fn, (mp_lock is not None)
+        )
 
         if loss.requires_grad:
             loss.backward()

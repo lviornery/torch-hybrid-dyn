@@ -163,6 +163,9 @@ class NeuralForceModule(HybridDynamicsModule):
     def set_aux_fn(self, aux_state_fn: Callable[[torch.Tensor], torch.Tensor]):
         self.aux_state_fn = aux_state_fn
 
+    def complexity(self):
+        return self.force_net.evaluate_complexity()
+
 
 class AnalyticalEventModule(HybridDynamicsModule):
     def __init__(
@@ -318,6 +321,9 @@ class NeuralEventModule(HybridDynamicsModule):
 
         return torch.tanh(event)
 
+    def complexity(self,state):
+        return self.event_net.evaluate_complexity(state[self.n_state_variables * 2 :])
+
 
 class AnalyticalResetModule(HybridDynamicsModule):
     def __init__(
@@ -429,6 +435,9 @@ class NeuralResetModule(HybridDynamicsModule):
 
         return torch.cat((state[0 : self.n_state_variables], reset))
 
+    def complexity(self):
+        return self.reset_net.evaluate_complexity()
+
 
 class AnalyticalDynamicsModule(HybridDynamicsModule):
     def __init__(
@@ -518,14 +527,20 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                     )
             if sindy_function_dict is not None:
                 self.use_single_net = True
-                if isinstance(sindy_function_dict,SINDYFunctionDict):
-                    sindy_function_dicts = [sindy_function_dict]*len(self.reduced_dims)
+                #if we got a single flat function dict use it for every SINDY dict,
+                #otherwise we map them out
+                if isinstance(sindy_function_dict[0],str):
+                    function_dict_obj = [SINDYFunctionDict(
+                        sindy_function_dict, in_dim, out_dim
+                    ) for out_dim in self.reduced_dims]
                 else:
-                    sindy_function_dicts = sindy_function_dict
+                    sindy_function_dict_objs = [SINDYFunctionDict(
+                        f_d, in_dim, out_dim
+                    ) for f_d,out_dim in zip(sindy_function_dict,self.reduced_dims)]
                 self.dynamics_net = ParallelSINDyWithResidualEstimators(
                     in_dim,
                     self.reduced_dims,
-                    sindy_function_dicts,
+                    sindy_function_dict_objs,
                     use_sll,
                     residual_hidden_dim=net_hidden_size,
                     residual_hidden_depth=net_hidden_depth,
@@ -657,3 +672,9 @@ class NeuralDynamicsModule(HybridDynamicsModule):
                 self.rest_zeros,
             )
         )
+
+    def complexity(self,state_indices=None):
+        if state_indices is None:
+            return self.dynamics_net.evaluate_complexity()
+        else:
+            return torch.sum(torch.cat([self.dynamics_net.evaluate_complexity(state_idx) for state_idx in state_indices]))
