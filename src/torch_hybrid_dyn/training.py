@@ -94,13 +94,12 @@ class LearnRateObj:
 
 
 class TrajLossObj:
+    #normalized_time_scaling_fn maps percentages of 
     def __init__(
         self,
         n_state_variables: int,
         loss_power: float = 2,
-        normalized_time_scaling_fn: (
-            Callable[[torch.Tensor], torch.Tensor] | None
-        ) = None,
+        time_scale_const: torch.Tensor | None = None,
         traj_pos_weight=1.0,
         traj_vel_weight=1.0,
         traj_accel_weight=1.0,
@@ -108,7 +107,7 @@ class TrajLossObj:
     ):
         self.n_state_variables = n_state_variables
         self.loss_power = loss_power
-        self.normalized_time_scaling_fn = normalized_time_scaling_fn
+        self.time_scale_const = time_scale_const
         self.traj_pos_weight = traj_pos_weight
         self.traj_vel_weight = traj_vel_weight
         self.traj_accel_weight = traj_accel_weight
@@ -120,14 +119,14 @@ class TrajLossObj:
         net_output: torch.Tensor,
         ground_truth: torch.Tensor,
     ):
-        time_progress = index_time - index_time[0]
-        time_progress = time_progress / time_progress[-1]
+        #time_progress is the percentage of the way that we're through the segment time
+        time_span = torch.subtract(index_time[-1],index_time[0])
         loss = net_output - ground_truth
         loss = torch.pow(loss, self.loss_power)
         if self.loss_power % 2 != 0:
             loss = torch.abs(loss)
-        if self.normalized_time_scaling_fn is not None:
-            scale_factor = self.normalized_time_scaling_fn(time_progress)
+        if self.time_scale_const is not None:
+            scale_factor = time_span/self.time_scale_const
             loss = torch.mul(loss, scale_factor)
         loss = torch.mean(loss, 1)
         return loss
