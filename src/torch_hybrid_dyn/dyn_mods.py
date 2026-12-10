@@ -677,4 +677,4 @@ class NeuralDynamicsModule(HybridDynamicsModule):
         if state_indices is None:
             return self.dynamics_net.evaluate_complexity()
         else:
-            return torch.sum(torch.cat([self.dynamics_net.evaluate_complexity(state_idx) for state_idx in state_indices]))
+            return torch.sum(torch.stack([self.dynamics_net.evaluate_complexity(state_idx) for state_idx in state_indices]))

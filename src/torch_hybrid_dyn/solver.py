@@ -140,7 +140,7 @@ class NNDynamicsObject(nn.Module):
             module_complexities.append(self.reset_module.complexity())
         if isinstance(self.dynamics_module,NeuralDynamicsModule):
             module_complexities.append(self.dynamics_module.complexity(state_indices))
-        return torch.sum(torch.cat(module_complexities))
+        return torch.sum(torch.stack(module_complexities))
 
     def simulate(
         self,

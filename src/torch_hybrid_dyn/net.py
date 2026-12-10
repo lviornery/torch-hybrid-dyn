@@ -169,7 +169,7 @@ class SLLMLP(nn.Module):
     def evaluate_complexity(self, index=None) -> torch.Tensor:
         if index is None:
             return torch.sum(
-                torch.cat(
+                torch.stack(
                     [
                         torch.sum(torch.abs(torch.cat(netWeightVec)))
                         for netWeightVec in self.netWeightVecList
@@ -339,7 +339,7 @@ class ParallelSINDyWithResidualEstimators(nn.Module):
     def evaluate_complexity(self, index=None) -> torch.Tensor:
         if index is None:
             sindy_complexity = torch.sum(
-                torch.cat(
+                torch.stack(
                     [sindy_net.evaluate_complexity() for sindy_net in self.sindy_nets]
                 )
             )
@@ -347,7 +347,7 @@ class ParallelSINDyWithResidualEstimators(nn.Module):
                 res_complexity = self.res_net.evaluate_complexity()
             else:
                 res_complexity = torch.sum(
-                    torch.cat(
+                    torch.stack(
                         [res_net.evaluate_complexity() for res_net in self.res_nets]
                     )
                 )
