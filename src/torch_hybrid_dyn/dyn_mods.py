@@ -92,6 +92,7 @@ class NeuralForceModule(HybridDynamicsModule):
         use_time=True,
         use_position=True,
         use_velocity=True,
+        use_aux_state_fn=True,
         use_hybrid_state=True,
         sindy_function_dict=None,
         aux_state_fn=None,
@@ -104,6 +105,7 @@ class NeuralForceModule(HybridDynamicsModule):
         self.use_time = use_time
         self.use_position = use_position
         self.use_velocity = use_velocity
+        self.use_aux_state_fn = use_aux_state_fn
         self.use_hybrid_state = use_hybrid_state
         self.aux_state_fn = aux_state_fn
         self.aux_state_fn_dim = aux_state_fn_dim
@@ -116,7 +118,8 @@ class NeuralForceModule(HybridDynamicsModule):
         in_dim += sum(
             1 for use_option in [self.use_time, self.use_hybrid_state] if use_option
         )
-        in_dim += aux_state_fn_dim
+        if self.use_aux_state_fn and aux_state_fn is not None:
+            in_dim += aux_state_fn_dim
 
         if sindy_function_dict is not None:
             function_dict_obj = SINDYFunctionDict(
@@ -147,7 +150,7 @@ class NeuralForceModule(HybridDynamicsModule):
             net_state.append(state[self.n_state_variables : self.n_state_variables * 2])
         if self.use_hybrid_state:
             net_state.append(hybrid_state)
-        if self.aux_state_fn is not None:
+        if self.use_aux_state_fn and self.aux_state_fn is not None:
             net_state.append(self.aux_state_fn(t, state, hybrid_state))
         if len(net_state) == 0:
             return torch.empty(0, device=t.device)
