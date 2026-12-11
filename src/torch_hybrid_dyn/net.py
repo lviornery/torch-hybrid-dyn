@@ -56,7 +56,7 @@ class MLP(nn.Module):
         weights = torch.cat(self.weightVecList)
         return -(
             torch.pow(torch.sum(torch.abs(weights)), 2)
-            / torch.sum(torch.pow(weights), 2)
+            / torch.sum(torch.pow(weights, 2))
         ) / len(weights)
 
 
@@ -180,7 +180,7 @@ class SLLMLP(nn.Module):
                     [
                         (
                             torch.pow(torch.sum(torch.abs(weights)), 2)
-                            / torch.sum(torch.pow(weights), 2)
+                            / torch.sum(torch.pow(weights, 2))
                         )
                         / len(weights)
                         for weights in weights_list
@@ -190,7 +190,7 @@ class SLLMLP(nn.Module):
         else:
             return -(
                 torch.pow(torch.sum(torch.abs(weights_list[index])), 2)
-                / torch.sum(torch.pow(weights_list[index]), 2)
+                / torch.sum(torch.pow(weights_list[index], 2))
             ) / len(weights_list[index])
 
 
@@ -236,7 +236,7 @@ class SINDyFunctionEvaluator(nn.Module):
     def evaluate_complexity(self) -> torch.Tensor:
         return -(
             torch.pow(torch.sum(torch.abs(self.weights)), 2)
-            / torch.sum(torch.pow(self.weights), 2)
+            / torch.sum(torch.pow(self.weights, 2))
         ) / len(self.weights)
 
 
@@ -494,7 +494,7 @@ class FunctionalMLP(nn.Module):
         weights = torch.cat([model_params[it[0] : it[1]] for it in self.weight_indices])
         return -(
             torch.pow(torch.sum(torch.abs(weights)), 2)
-            / torch.sum(torch.pow(weights), 2)
+            / torch.sum(torch.pow(weights, 2))
         ) / len(weights)
 
 
@@ -560,7 +560,7 @@ class FunctionalSINDyFunctionEvaluator(nn.Module):
         weights = model_params[: self.weight_reduced_size].reshape(self.weight_size)
         return -(
             torch.pow(torch.sum(torch.abs(weights)), 2)
-            / torch.sum(torch.pow(weights), 2)
+            / torch.sum(torch.pow(weights, 2))
         ) / len(weights)
 
 
