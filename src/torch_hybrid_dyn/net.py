@@ -53,7 +53,11 @@ class MLP(nn.Module):
             return self.net(tensor_input)
 
     def evaluate_complexity(self) -> torch.Tensor:
-        return torch.mean(torch.abs(torch.cat(self.weightVecList)))
+        weights = torch.cat(self.weightVecList)
+        return -(
+            torch.pow(torch.sum(torch.abs(weights)), 2)
+            / torch.sum(torch.pow(weights), 2)
+        ) / len(weights)
 
 
 class SLLMLP(nn.Module):
@@ -167,17 +171,27 @@ class SLLMLP(nn.Module):
                 return self.nets[index](tensor_input)
 
     def evaluate_complexity(self, index=None) -> torch.Tensor:
+        weights_list = [
+            torch.cat(netWeightVec) for netWeightVec in self.netWeightVecList
+        ]
         if index is None:
-            return torch.mean(
+            return -torch.mean(
                 torch.stack(
                     [
-                        torch.mean(torch.abs(torch.cat(netWeightVec)))
-                        for netWeightVec in self.netWeightVecList
+                        (
+                            torch.pow(torch.sum(torch.abs(weights)), 2)
+                            / torch.sum(torch.pow(weights), 2)
+                        )
+                        / len(weights)
+                        for weights in weights_list
                     ]
                 )
             )
         else:
-            return torch.mean(torch.abs(torch.cat(self.netWeightVecList[index])))
+            return -(
+                torch.pow(torch.sum(torch.abs(weights_list[index])), 2)
+                / torch.sum(torch.pow(weights_list[index]), 2)
+            ) / len(weights_list[index])
 
 
 class SINDyFunctionEvaluator(nn.Module):
@@ -220,16 +234,10 @@ class SINDyFunctionEvaluator(nn.Module):
         self.weights[torch.abs(self.weights) < cull_thresh] = 0.0
 
     def evaluate_complexity(self) -> torch.Tensor:
-        if self.overallComplexityWeight is not None:
-            return torch.nn.functional.softplus(self.overallComplexityWeight) * torch.mean(
-                torch.abs(self.weights)
-            )
-        elif self.functionComplexityWeights is not None:
-            return torch.mean(
-                torch.nn.functional.softplus(self.functionComplexityWeights) * torch.abs(self.weights)
-            )
-        else:
-            return torch.mean(torch.abs(self.weights))
+        return -(
+            torch.pow(torch.sum(torch.abs(self.weights)), 2)
+            / torch.sum(torch.pow(self.weights), 2)
+        ) / len(self.weights)
 
 
 class SINDyWithResidualEstimator(nn.Module):
@@ -483,11 +491,11 @@ class FunctionalMLP(nn.Module):
         return params
 
     def evaluate_complexity(self, model_params: torch.Tensor) -> torch.Tensor:
-        return torch.mean(
-            torch.abs(
-                torch.cat([model_params[it[0] : it[1]] for it in self.weight_indices])
-            )
-        )
+        weights = torch.cat([model_params[it[0] : it[1]] for it in self.weight_indices])
+        return -(
+            torch.pow(torch.sum(torch.abs(weights)), 2)
+            / torch.sum(torch.pow(weights), 2)
+        ) / len(weights)
 
 
 class FunctionalSINDyFunctionEvaluator(nn.Module):
@@ -550,16 +558,10 @@ class FunctionalSINDyFunctionEvaluator(nn.Module):
 
     def evaluate_complexity(self, model_params: torch.Tensor) -> torch.Tensor:
         weights = model_params[: self.weight_reduced_size].reshape(self.weight_size)
-        if self.overallComplexityWeight is not None:
-            return torch.nn.functional.softplus(self.overallComplexityWeight) * torch.mean(
-                torch.abs(weights)
-            )
-        elif self.functionComplexityWeights is not None:
-            return torch.mean(
-                torch.nn.functional.softplus(self.functionComplexityWeights) * torch.abs(weights)
-            )
-        else:
-            return torch.mean(torch.abs(weights))
+        return -(
+            torch.pow(torch.sum(torch.abs(weights)), 2)
+            / torch.sum(torch.pow(weights), 2)
+        ) / len(weights)
 
 
 class FunctionalSINDyWithResidualEstimator(nn.Module):
