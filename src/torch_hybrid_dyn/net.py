@@ -54,7 +54,7 @@ class MLP(nn.Module):
 
     def evaluate_complexity(self) -> torch.Tensor:
         weights = torch.cat(self.weightVecList)
-        return -(
+        return (
             torch.pow(torch.sum(torch.abs(weights)), 2)
             / torch.sum(torch.pow(weights, 2))
         ) / len(weights)
@@ -175,7 +175,7 @@ class SLLMLP(nn.Module):
             torch.cat(netWeightVec) for netWeightVec in self.netWeightVecList
         ]
         if index is None:
-            return -torch.mean(
+            return torch.mean(
                 torch.stack(
                     [
                         (
@@ -188,7 +188,7 @@ class SLLMLP(nn.Module):
                 )
             )
         else:
-            return -(
+            return (
                 torch.pow(torch.sum(torch.abs(weights_list[index])), 2)
                 / torch.sum(torch.pow(weights_list[index], 2))
             ) / len(weights_list[index])
@@ -198,8 +198,6 @@ class SINDyFunctionEvaluator(nn.Module):
     def __init__(
         self,
         dict,
-        complexity_parameter_type: Literal["overall", "functional"]
-        | None = "functional",
         cull_thresh: float = 0.01,
     ):
         super().__init__()
@@ -209,16 +207,6 @@ class SINDyFunctionEvaluator(nn.Module):
         self.param = nn.Parameter(torch.rand(dict.param_size) - 0.5)
 
         self.weights = nn.Parameter(torch.rand(self.output_dim, dict.output_size) - 0.5)
-        self.overallComplexityWeight = (
-            nn.Parameter(torch.ones(1))
-            if complexity_parameter_type == "overall"
-            else None
-        )
-        self.functionComplexityWeights = (
-            nn.Parameter(torch.ones_like(self.weights))
-            if complexity_parameter_type == "functional"
-            else None
-        )
         self.cull_thresh = cull_thresh
 
     def forward(self, tensor_input: torch.Tensor):
@@ -234,10 +222,10 @@ class SINDyFunctionEvaluator(nn.Module):
         self.weights[torch.abs(self.weights) < cull_thresh] = 0.0
 
     def evaluate_complexity(self) -> torch.Tensor:
-        return -(
-            torch.pow(torch.sum(torch.abs(self.weights)), 2)
-            / torch.sum(torch.pow(self.weights, 2))
-        ) / len(self.weights)
+        return (
+            torch.pow(torch.sum(torch.abs(self.weights),-1), 2)
+            / torch.sum(torch.pow(self.weights, 2),-1)
+        ) / self.weights.shape[1]
 
 
 class SINDyWithResidualEstimator(nn.Module):
@@ -246,8 +234,6 @@ class SINDyWithResidualEstimator(nn.Module):
         input_dim: int,
         output_dim: int,
         sindy_dict: SINDYFunctionDict,
-        sindy_complexity_parameter_type: Literal["overall", "functional"]
-        | None = "functional",
         sindy_cull_thresh: float = 0.01,
         residual_hidden_dim: int = 0,
         residual_hidden_depth: int = 0,
@@ -257,7 +243,6 @@ class SINDyWithResidualEstimator(nn.Module):
 
         self.sindy_net = SINDyFunctionEvaluator(
             sindy_dict,
-            complexity_parameter_type=sindy_complexity_parameter_type,
             cull_thresh=sindy_cull_thresh,
         )
         self.res_net = MLP(
@@ -288,8 +273,6 @@ class ParallelSINDyWithResidualEstimators(nn.Module):
         output_dims: list[int],
         sindy_dicts: list[SINDYFunctionDict],
         use_sll: bool,
-        sindy_complexity_parameter_type: Literal["overall", "functional"]
-        | None = "functional",
         sindy_cull_thresh: float = 0.01,
         residual_hidden_dim: int = 0,
         residual_hidden_depth: int = 0,
@@ -302,7 +285,6 @@ class ParallelSINDyWithResidualEstimators(nn.Module):
             [
                 SINDyFunctionEvaluator(
                     sindy_dict,
-                    complexity_parameter_type=sindy_complexity_parameter_type,
                     cull_thresh=sindy_cull_thresh,
                 )
                 for sindy_dict in sindy_dicts
@@ -492,7 +474,7 @@ class FunctionalMLP(nn.Module):
 
     def evaluate_complexity(self, model_params: torch.Tensor) -> torch.Tensor:
         weights = torch.cat([model_params[it[0] : it[1]] for it in self.weight_indices])
-        return -(
+        return (
             torch.pow(torch.sum(torch.abs(weights)), 2)
             / torch.sum(torch.pow(weights, 2))
         ) / len(weights)
@@ -502,8 +484,6 @@ class FunctionalSINDyFunctionEvaluator(nn.Module):
     def __init__(
         self,
         dict,
-        complexity_parameter_type: Literal["overall", "functional"]
-        | None = "functional",
         cull_thresh=0.01,
     ):
         super().__init__()
@@ -514,16 +494,6 @@ class FunctionalSINDyFunctionEvaluator(nn.Module):
 
         self.weight_size = (self.output_dim, dict.output_size)
         self.weight_reduced_size = self.weight_size[0] * self.weight_size[1]
-        self.overallComplexityWeight = (
-            nn.Parameter(torch.ones(1))
-            if complexity_parameter_type == "overall"
-            else None
-        )
-        self.functionComplexityWeights = (
-            nn.Parameter(torch.ones(self.weight_size))
-            if complexity_parameter_type == "functional"
-            else None
-        )
         self.cull_thresh = cull_thresh
 
     def forward(self, tensor_input: torch.Tensor, model_params: torch.Tensor):
@@ -558,10 +528,11 @@ class FunctionalSINDyFunctionEvaluator(nn.Module):
 
     def evaluate_complexity(self, model_params: torch.Tensor) -> torch.Tensor:
         weights = model_params[: self.weight_reduced_size].reshape(self.weight_size)
-        return -(
-            torch.pow(torch.sum(torch.abs(weights)), 2)
-            / torch.sum(torch.pow(weights, 2))
-        ) / len(weights)
+        
+        return (
+            torch.pow(torch.sum(torch.abs(weights),-1), 2)
+            / torch.sum(torch.pow(weights, 2),-1)
+        ) / weights.shape[1]
 
 
 class FunctionalSINDyWithResidualEstimator(nn.Module):
@@ -570,8 +541,6 @@ class FunctionalSINDyWithResidualEstimator(nn.Module):
         input_dim: int,
         output_dim: int,
         sindy_dict: SINDYFunctionDict,
-        sindy_complexity_parameter_type: Literal["overall", "functional"]
-        | None = "functional",
         sindy_cull_thresh=0.01,
         residual_hidden_dim=0,
         residual_hidden_depth=0,
@@ -581,7 +550,6 @@ class FunctionalSINDyWithResidualEstimator(nn.Module):
 
         self.sindy_net = FunctionalSINDyFunctionEvaluator(
             sindy_dict,
-            complexity_parameter_type=sindy_complexity_parameter_type,
             cull_thresh=sindy_cull_thresh,
         )
         self.res_net = FunctionalMLP(
