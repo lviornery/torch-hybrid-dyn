@@ -6,8 +6,6 @@ import torch.nn.functional as TF
 from torch import nn
 
 if TYPE_CHECKING:
-    from typing import Literal
-
     from .sindy_library import SINDYFunctionDict
 
 
